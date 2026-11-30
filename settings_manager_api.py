@@ -19,6 +19,21 @@ PRESETS_DIR = os.path.join(CURRENT_DIR, "presets_workflow")
 os.makedirs(BACKUP_DIR, exist_ok=True)
 os.makedirs(PRESETS_DIR, exist_ok=True)
 
+# --- Security Helpers ---
+
+def _sanitize_name(name: str) -> str:
+    return re.sub(r'[<>:"/\\|?*]', '_', (name or "").strip()).rstrip('. ')
+
+def _is_safe_path(base_dir: str, target_path: str) -> bool:
+    """Checks if target_path is strictly inside base_dir."""
+    try:
+        base_real = os.path.realpath(base_dir)
+        target_real = os.path.realpath(target_path)
+        return os.path.commonpath([base_real, target_real]) == base_real
+    except ValueError:
+        # ValueError can occur on Windows if paths are on different drives
+        return False
+
 # --- Settings Backups ---
 
 @PromptServer.instance.routes.get("/rayko_settings_manager/ping")
@@ -37,7 +52,7 @@ async def save_settings(request):
         except Exception:
             custom_name = ''
 
-        sanitized_name = re.sub(r'[<>:"/\\|?*]', '_', custom_name).rstrip('. ')
+        sanitized_name = _sanitize_name(custom_name)
 
         if not sanitized_name:
             folder_name = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -49,6 +64,10 @@ async def save_settings(request):
                 counter += 1
 
         target_folder = os.path.join(BACKUP_DIR, folder_name)
+        
+        if not _is_safe_path(BACKUP_DIR, target_folder):
+            return web.json_response({"error": "Invalid path"}, status=403)
+
         os.makedirs(target_folder, exist_ok=True)
         shutil.copy2(SETTINGS_FILE, target_folder)
 
@@ -72,12 +91,22 @@ async def list_settings(request):
 async def restore_settings(request):
     try:
         data = await request.json()
-        backup_name = data.get("backup_name")
+        raw_name = data.get("backup_name")
 
-        if not backup_name:
+        if not raw_name:
             return web.json_response({"error": "Backup name not specified"}, status=400)
 
-        backup_file = os.path.join(BACKUP_DIR, backup_name, "comfy.settings.json")
+        # FIX: Sanitize and validate path
+        backup_name = _sanitize_name(raw_name)
+        if not backup_name:
+            return web.json_response({"error": "Invalid backup name"}, status=400)
+
+        backup_folder = os.path.join(BACKUP_DIR, backup_name)
+        
+        if not _is_safe_path(BACKUP_DIR, backup_folder):
+            return web.json_response({"error": "Invalid path"}, status=403)
+
+        backup_file = os.path.join(backup_folder, "comfy.settings.json")
 
         if not os.path.exists(backup_file):
             return web.json_response({"error": "Backup file not found"}, status=404)
@@ -90,12 +119,20 @@ async def restore_settings(request):
 @PromptServer.instance.routes.delete("/rayko_settings_manager/delete/{backup_name}")
 async def delete_backup(request):
     try:
-        backup_name = request.match_info.get('backup_name')
+        raw_name = request.match_info.get('backup_name')
 
-        if not backup_name:
+        if not raw_name:
             return web.json_response({"error": "Backup name not specified"}, status=400)
 
+        # FIX: Sanitize and validate path
+        backup_name = _sanitize_name(raw_name)
+        if not backup_name:
+            return web.json_response({"error": "Invalid backup name"}, status=400)
+
         backup_path = os.path.join(BACKUP_DIR, backup_name)
+
+        if not _is_safe_path(BACKUP_DIR, backup_path):
+            return web.json_response({"error": "Invalid path"}, status=403)
 
         if not os.path.exists(backup_path):
             return web.json_response({"error": "Backup not found"}, status=404)
@@ -114,9 +151,6 @@ async def restart_server(request):
         return web.json_response({"error": str(e)}, status=500)
 
 # --- Workflow Presets ---
-
-def _sanitize_name(name: str) -> str:
-    return re.sub(r'[<>:"/\\|?*]', '_', (name or "").strip()).rstrip('. ')
 
 @PromptServer.instance.routes.get("/rayko_settings_manager/presets/list")
 async def list_presets(request):
