@@ -25,7 +25,7 @@ wheels/
 .installed.cfg
 *.egg
 
-# === Node.js / JS (если вдруг пригодится) ===
+# === Node.js / JS ===
 node_modules/
 npm-debug.log*
 

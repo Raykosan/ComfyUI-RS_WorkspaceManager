@@ -1,3 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 Raykosan (RaykoStudio)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 import os
 import sys
 import json
@@ -19,22 +34,16 @@ PRESETS_DIR = os.path.join(CURRENT_DIR, "presets_workflow")
 os.makedirs(BACKUP_DIR, exist_ok=True)
 os.makedirs(PRESETS_DIR, exist_ok=True)
 
-# --- Security Helpers ---
-
 def _sanitize_name(name: str) -> str:
     return re.sub(r'[<>:"/\\|?*]', '_', (name or "").strip()).rstrip('. ')
 
 def _is_safe_path(base_dir: str, target_path: str) -> bool:
-    """Checks if target_path is strictly inside base_dir."""
     try:
         base_real = os.path.realpath(base_dir)
         target_real = os.path.realpath(target_path)
         return os.path.commonpath([base_real, target_real]) == base_real
     except ValueError:
-        # ValueError can occur on Windows if paths are on different drives
         return False
-
-# --- Settings Backups ---
 
 @PromptServer.instance.routes.get("/rayko_settings_manager/ping")
 async def ping(request):
@@ -96,7 +105,6 @@ async def restore_settings(request):
         if not raw_name:
             return web.json_response({"error": "Backup name not specified"}, status=400)
 
-        # FIX: Sanitize and validate path
         backup_name = _sanitize_name(raw_name)
         if not backup_name:
             return web.json_response({"error": "Invalid backup name"}, status=400)
@@ -124,7 +132,6 @@ async def delete_backup(request):
         if not raw_name:
             return web.json_response({"error": "Backup name not specified"}, status=400)
 
-        # FIX: Sanitize and validate path
         backup_name = _sanitize_name(raw_name)
         if not backup_name:
             return web.json_response({"error": "Invalid backup name"}, status=400)
@@ -149,8 +156,6 @@ async def restart_server(request):
         return web.json_response({"success": True})
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500)
-
-# --- Workflow Presets ---
 
 @PromptServer.instance.routes.get("/rayko_settings_manager/presets/list")
 async def list_presets(request):

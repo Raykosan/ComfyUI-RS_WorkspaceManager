@@ -1,24 +1,23 @@
 import { app } from "../../../scripts/app.js";
 
-console.log("🦊 Settings Manager JS v34 (Auto-Clean Drafts) loaded at", new Date().toLocaleTimeString());
+console.log("🦊 Settings Manager JS v35 (LocalStorage for Presets) loaded at", new Date().toLocaleTimeString());
 
 const STORAGE_KEY = "RSWorkspaceManager.ShowIcon";
 const ACTIVE_PRESET_KEY = "RSWorkspaceManager.ActivePreset";
 
-let _activePresetName = sessionStorage.getItem(ACTIVE_PRESET_KEY) || null;
+let _activePresetName = localStorage.getItem(ACTIVE_PRESET_KEY) || null;
 
-// Переменная для дебаунса очистки
 let _cleanDraftsTimeout = null;
 
 app.registerExtension({
-    name: "RSWorkspaceManager", // Переименовали само расширение
+    name: "RSWorkspaceManager",
 
     async setup() {
         injectStyles();
 
         app.ui.settings.addSetting({
-            id: "RS Workspace.Manager.Open", // <-- Левое меню будет называться "RS Workspace"
-            name: "Workspace Manager",  // <-- Название настройки справа
+            id: "RS Workspace.Manager.Open",
+            name: "Workspace Manager",
             type: () => buildSettingsEntry(),
         });
 
@@ -138,11 +137,10 @@ function _startTopbarWatchdog() {
 }
 
 // ============================================================
-//                    AUTO CLEAN DRAFTS (СБОРЩИК МУСОРА)
+//                    AUTO CLEAN DRAFTS
 // ============================================================
 
 function _setupDraftCleanup() {
-    // 1. Аварийный триггер: перехват ошибки переполнения localStorage
     const originalSetItem = localStorage.setItem;
     localStorage.setItem = function(key, value) {
         try {
@@ -151,7 +149,6 @@ function _setupDraftCleanup() {
             if (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') {
                 console.warn("[Rayko] localStorage quota exceeded! Triggering emergency cleanup...");
                 _autoCleanDrafts();
-                // Пробуем записать еще раз после очистки
                 try {
                     originalSetItem.apply(this, arguments);
                 } catch (retryError) {
@@ -163,7 +160,6 @@ function _setupDraftCleanup() {
         }
     };
 
-    // 2. Профилактический триггер: проверка isDirty раз в 6 секунд
     setInterval(() => {
         const activeWf = app.extensionManager?.workflow?.activeWorkflow;
         if (activeWf && activeWf.changeTracker && activeWf.changeTracker.isDirty) {
@@ -185,7 +181,6 @@ function _autoCleanDrafts() {
         const wfStore = app.extensionManager?.workflow;
         if (!wfStore) return;
 
-        // Собираем пути всех реально открытых воркфлоу (включая Unsaved)
         const openPaths = new Set();
         for (const wf of (wfStore.openWorkflows || [])) {
             if (wf.path) openPaths.add(wf.path);
@@ -200,7 +195,7 @@ function _autoCleanDrafts() {
         try {
             indexData = JSON.parse(indexStr);
         } catch (e) {
-            return; // Если индекс битый, не трогаем
+            return;
         }
 
         let removedCount = 0;
@@ -214,17 +209,14 @@ function _autoCleanDrafts() {
                 continue;
             }
 
-            // Проверяем: открыт ли воркфлоу сейчас ИЛИ это черновик Unsaved
             const isOpen = openPaths.has(path) || Array.from(openPaths).some(p => path.includes(p));
             const isUnsaved = path.includes("Unsaved");
 
             if (isOpen || isUnsaved) {
                 newIndexData.push(item);
             } else {
-                // Удаляем сам черновик из localStorage
                 const draftKey = `Comfy.Workflow.Draft.${path}`;
                 localStorage.removeItem(draftKey);
-                // В некоторых версиях ключ может быть закодирован
                 try {
                     const encodedKey = `Comfy.Workflow.Draft.${encodeURIComponent(path)}`;
                     localStorage.removeItem(encodedKey);
@@ -233,7 +225,6 @@ function _autoCleanDrafts() {
             }
         }
 
-        // Если что-то удалили, обновляем индекс
         if (removedCount > 0) {
             localStorage.setItem(indexKey, JSON.stringify(newIndexData));
             console.log(`[Rayko] ✅ Auto-cleaned ${removedCount} old workflow drafts to free up space.`);
@@ -257,9 +248,9 @@ function isUnsavedWorkflow(wf) {
 function setActivePreset(name) {
     _activePresetName = name;
     if (name) {
-        sessionStorage.setItem(ACTIVE_PRESET_KEY, name);
+        localStorage.setItem(ACTIVE_PRESET_KEY, name);
     } else {
-        sessionStorage.removeItem(ACTIVE_PRESET_KEY);
+        localStorage.removeItem(ACTIVE_PRESET_KEY);
     }
     updatePresetUI();
 }
@@ -282,6 +273,9 @@ async function checkActivePresetValidity() {
         if (stringPaths.length === 0) return;
 
         const openPaths = (wfStore.openWorkflows || []).map(w => w.path).filter(Boolean);
+        
+        if (openPaths.length === 0) return;
+
         const hasOverlap = stringPaths.some(p => openPaths.some(op => op.includes(p)));
         
         if (!hasOverlap) {
@@ -333,7 +327,6 @@ async function getWorkflowLookup() {
     }
 }
 
-// ГИБРИДНОЕ СОХРАНЕНИЕ (НАТИВНОЕ ДЛЯ АКТИВНОЙ, POST ДЛЯ ОСТАЛЬНЫХ)
 async function saveAllModifiedWorkflows() {
     const wfStore = app.extensionManager?.workflow;
     if (!wfStore) return;
@@ -363,8 +356,6 @@ async function saveAllModifiedWorkflows() {
         try {
             const isActive = (wfStore.activeWorkflow === wf) || (wfStore.activeWorkflow && wfStore.activeWorkflow.path === wf.path);
             
-            // 1. Пытаемся сохранить нативно, но ТОЛЬКО если есть активный стейт
-            //    (это предотвращает появление тоста об ошибке)
             if (isActive && typeof wfStore.saveWorkflow === "function" && wf.changeTracker?.activeState) {
                 console.log(`[Rayko] Saving active workflow natively: ${finalPath}`);
                 try {
@@ -373,13 +364,10 @@ async function saveAllModifiedWorkflows() {
                     savedAny = true;
                     continue;
                 } catch (e) {
-                    // Если нативный метод всё же упал, мы просто логируем это в консоль
-                    // и переходим к fallback, не показывая пользователю лишних уведомлений
                     console.warn(`[Rayko] Native save failed, falling back to POST`, e);
                 }
             }
 
-            // 2. Fallback: сохраняем через POST (наш проверенный метод)
             let state = null;
             if (isActive) {
                 state = app.graph.serialize();
@@ -829,9 +817,6 @@ function renderPresetsSection(mainDiv) {
     const section = document.createElement("div");
     section.className = "sm-section";
 
-    // ============================================================
-    // БЛОК 1: Текущий (активный) пресет и его обновление
-    // ============================================================
     const activeBlock = document.createElement("div");
     activeBlock.style.marginBottom = "20px";
 
@@ -850,7 +835,6 @@ function renderPresetsSection(mainDiv) {
     };
     activeBlock.appendChild(banner);
 
-    // Кнопка обновления (постоянная, но логически привязана к блоку 1)
     const updateBtn = document.createElement("button");
     updateBtn.className = "sm-btn sm-btn-primary";
     updateBtn.textContent = "💾 Update Current Preset";
@@ -860,7 +844,6 @@ function renderPresetsSection(mainDiv) {
     updateBtn.onclick = async () => {
         let targetName = _activePresetName;
         
-        // Если нет активного пресета, пробуем взять имя из поля ввода (которое находится в блоке 2)
         if (!targetName) {
             const inputEl = document.getElementById("sm-preset-name");
             const inputName = inputEl ? inputEl.value.trim() : "";
@@ -914,7 +897,6 @@ function renderPresetsSection(mainDiv) {
     };
     activeBlock.appendChild(updateBtn);
 
-    // Визуальный разделитель между блоками
     const divider = document.createElement("hr");
     divider.style.border = "none";
     divider.style.borderTop = "1px solid var(--border-color)";
@@ -923,9 +905,6 @@ function renderPresetsSection(mainDiv) {
 
     section.appendChild(activeBlock);
 
-    // ============================================================
-    // БЛОК 2: Ввод имени, сохранение нового и список всех пресетов
-    // ============================================================
     const formDiv = document.createElement("div");
     formDiv.innerHTML = `
         <div class="sm-title">
@@ -934,7 +913,7 @@ function renderPresetsSection(mainDiv) {
         </div>
         <div class="sm-description">Save current open workflows as a new preset.</div>
         <input type="text" id="sm-preset-name" class="sm-input" placeholder="new preset name">
-        <div class="sm-hint">Stored in custom_nodes/ComfyUI_RaykoStudio/presets_workflow</div>
+        <div class="sm-hint">Stored in custom_nodes/ComfyUI-RS_WorkspaceManager/presets_workflow</div>
     `;
     section.appendChild(formDiv);
 
@@ -1037,7 +1016,6 @@ async function loadPresetAsNewTabs(presetName) {
     const data = await res.json();
     if (!data.workflows || data.workflows.length === 0) throw new Error("Preset is empty");
 
-    // --- БЕЗОПАСНОЕ ЗАКРЫТИЕ ВКЛАДОК ---
     let safeWf = null;
     try {
         if (typeof wfStore.createTemporaryWorkflow === "function") {
@@ -1068,7 +1046,6 @@ async function loadPresetAsNewTabs(presetName) {
             }
         }
     }
-    // -----------------------------------
 
     let loaded = 0;
     let failed = [];
@@ -1092,7 +1069,6 @@ async function loadPresetAsNewTabs(presetName) {
 
                 let currentWf = null;
 
-                // 1. Пытаемся использовать нативный load, но предварительно чистим кэш
                 if (typeof wfStore.load === "function") {
                     try {
                         if (wfStore.workflows) {
@@ -1108,7 +1084,6 @@ async function loadPresetAsNewTabs(presetName) {
                     }
                 }
 
-                // 2. Если нативный метод не сработал, используем fetch + loadGraphData
                 if (!currentWf) {
                     const safePath = encodeURIComponent(finalPath);
                     const fileRes = await fetch(`/api/userdata/${safePath}?rand=${Date.now()}`);
